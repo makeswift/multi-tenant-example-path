@@ -1,196 +1,94 @@
-# Multi-Tenant Makeswift Implementation
+# Multi-Tenant Makeswift Implementation (Path-Based / Hybrid)
 
-This project demonstrates how to implement multi-tenancy in a Next.js application using Makeswift, where different domains (or subdomains) are mapped to different Makeswift sites via their respective API keys.
+This project demonstrates multi-tenancy in a Next.js application using Makeswift, where the **URL path** identifies the tenant for public visitors (e.g. `localhost:3000/siteA`), while the **subdomain** identifies the tenant for the Makeswift Visual Builder (e.g. `siteA.localhost:3000`).
 
 ## 🏗️ Architecture Overview
 
-This example uses **subdomain-based routing**: the subdomain identifies the tenant (e.g. `siteA.localhost:3000` serves Site A), and the bare root domain (`localhost:3000`) serves the default tenant. Subdomain URLs are also what the Makeswift builder requires to connect to a site.
+This example uses a **hybrid** of path-based and subdomain-based routing:
+
+- **Public viewing** can use either the path (`localhost:3000/siteA/products`) or the subdomain (`siteA.localhost:3000/products`) — both render the same tenant content.
+- **The Makeswift Visual Builder requires a subdomain URL.** A Makeswift site's host URL is an origin only and **cannot contain a path**, so `localhost:3000/siteA` cannot be used as a host URL. Each site is configured with a subdomain host URL (`siteA.localhost:3000`) instead.
+
+The tenant is resolved from the subdomain first (so the builder works), and falls back to the first path segment for public path-based URLs.
 
 ### How It Works
 
-1. **Detecting the tenant** from the subdomain, resolved against the configured `ROOT_DOMAIN`
+1. **Resolving the tenant** from the subdomain (relative to `ROOT_DOMAIN`) when present, otherwise from the first URL path segment
 2. **Mapping the tenant identifier** to the appropriate Makeswift site API key
-3. **Rewriting URLs** to include the tenant identifier in the routing
+3. **Rewriting URLs** so the resolved tenant is always the first path segment
 4. **Serving tenant-specific content** from the correct Makeswift site
-
-## Key Benefits
-
-This multi-tenant architecture provides several advantages:
-
-### Unified Codebase, Multiple Sites
-
-- **Single deployment** serves unlimited tenant sites
-- **One set of components** registered once, available to all tenants
-- **Centralized updates** - deploy new features and components to all sites simultaneously
-- **Reduced maintenance** - manage one codebase instead of multiple separate projects
-
-### Content Isolation with Shared Infrastructure
-
-- **Complete content separation** - each tenant's pages, images, and assets are stored in separate Makeswift sites
-- **Independent content management** - tenants can manage their own content without affecting others
-- **Shared component library** - all tenants use the same components but with their own unique content and branding
-- **API key-based isolation** - content isolation is enforced at the Makeswift API level
-
-### Easy Scalability
-
-- **Add new tenants** by simply adding environment variables (no code changes required)
-- **Horizontal scaling** - the same infrastructure handles any number of tenants
-- **Potentially cost efficient** - single hosting environment for multiple sites
 
 ## 📁 Key Files
 
-### 1. `env.ts` - Environment Configuration
+### 1. `env.ts` — Environment Configuration
 
-This file defines and validates the environment variables for each tenant's subdomain and Makeswift API key.
-
-**What it does:**
-
-- Uses `@t3-oss/env-nextjs` for type-safe environment variables
-- Validates that each site has both a subdomain and a Makeswift API key
-- Exposes the `env` object for use throughout the application
+Defines and validates the environment variables: the root domain, the default site API key, and each tenant's subdomain identifier + Makeswift API key.
 
 **Required Environment Variables:**
 
 ```bash
 ROOT_DOMAIN=localhost         # Root domain the app is served from ("localhost" in dev, e.g. "example.com" in prod)
-DEFAULT_MAKESWIFT_SITE_API_KEY=your-default-api-key  # Used for the bare root domain (e.g., "localhost:3000")
-SITE_A_SUBDOMAIN=siteA        # Just the subdomain part (e.g., "siteA" from "siteA.localhost")
+DEFAULT_MAKESWIFT_SITE_API_KEY=your-default-api-key  # Used for the bare root domain / unscoped paths
+SITE_A_SUBDOMAIN=siteA        # Doubles as the subdomain (builder) and the path prefix (public)
 SITE_A_MAKESWIFT_SITE_API_KEY=your-api-key-for-site-a
-SITE_B_SUBDOMAIN=siteB        # Just the subdomain part (e.g., "siteB" from "siteB.localhost")
+SITE_B_SUBDOMAIN=siteB
 SITE_B_MAKESWIFT_SITE_API_KEY=your-api-key-for-site-b
 ```
 
----
+### 2. `lib/makeswift/tenants.ts` — Identifier-to-API-Key Mapping
 
-### 2. `lib/makeswift/tenants.ts` - Subdomain-to-API-Key Mapping
+The core multi-tenancy logic, mapping tenant identifiers to Makeswift API keys. `getSubdomainFromHost` extracts the subdomain relative to `ROOT_DOMAIN`; `getTenantFromHost` resolves a host to a known tenant (used by the API handler so the builder connects to the right site).
 
-This is the **core of the multi-tenancy logic**, mapping subdomains to their Makeswift API keys.
+**The 'default' tenant** is used for the bare root domain, an unscoped path, or any unrecognized host.
 
-**The 'default' tenant** is used when no subdomain is detected (the bare root domain), or when the host is otherwise unrecognized.
+### 3. `middleware.ts` — Request Interception & URL Rewriting
 
-**To add a new tenant:** Simply add new environment variables in `env.ts` and extend the `SUBDOMAIN_TO_API_KEY` object.
+The middleware resolves the tenant and rewrites URLs so the tenant is always the first path segment:
 
----
-
-### 3. `middleware.ts` - Request Interception & URL Rewriting
-
-The middleware intercepts incoming requests and rewrites URLs so the resolved tenant is always the first path segment.
-
-**What it does:**
-
-1. **Extracts the subdomain** from the `host` header relative to `ROOT_DOMAIN` (e.g., `siteA.localhost:3000` → `siteA`; the bare `ROOT_DOMAIN` has no subdomain)
-2. **Resolves the tenant:** a valid subdomain is used as-is; the bare root domain and any unrecognized host (e.g. `www`, a platform preview URL) fall back to the `default` tenant — so the page route never throws
-3. **Rewrites the URL** by prepending the resolved tenant to the pathname
-4. **Skips Makeswift API routes** and static files via `config.matcher` (the API handler resolves the tenant from the host itself)
+1. **Subdomain first:** if the host has a valid tenant subdomain (e.g. `siteA.localhost:3000`), rewrite to `/siteA/...`. This is the path the Visual Builder uses.
+2. **Path fallback:** otherwise, if the first path segment is already a valid tenant (e.g. `/siteA/products`), pass it through unchanged.
+3. **Default:** otherwise prepend the `default` tenant.
 
 **Examples** (with `ROOT_DOMAIN=localhost`):
 
-- **Subdomain:** `siteA.localhost:3000/products` → rewrites to `/siteA/products`
+- **Subdomain (builder & public):** `siteA.localhost:3000/products` → rewrites to `/siteA/products`
+- **Path (public):** `localhost:3000/siteA/products` → passes through as `/siteA/products`
 - **Default:** `localhost:3000/products` → rewrites to `/default/products`
-- **Unknown host:** `www.localhost:3000/products` → rewrites to `/default/products`
+- **Unknown host:** `www.localhost:3000/` → rewrites to `/default/`
 
----
+### 4. `app/[[...path]]/page.tsx` — Main Page Handler
 
-### 4. `app/[[...path]]/page.tsx` - Main Page Handler
+Reads the tenant from the first path segment (inserted/validated by the middleware), reconstructs the Makeswift page path from the remaining segments, creates a tenant-specific Makeswift client via `getApiKey`, and renders the page (or 404).
 
-This catch-all route handler renders Makeswift pages for the appropriate tenant.
+### 5. `app/api/makeswift/[...makeswift]/route.ts` — Makeswift API Handler
 
-**What it does:**
-
-1. **Extracts the subdomain** from the first path segment (inserted by middleware)
-2. **Reconstructs the Makeswift path** by removing the subdomain from the URL
-3. **Creates a tenant-specific Makeswift client** using `getApiKey(subdomain)`
-4. **Fetches the page snapshot** for the requested path from the correct Makeswift site
-5. **Renders the Makeswift page** or returns a 404 if not found
-
-**Example Flow:**
-
-- Middleware rewrote URL to: `/siteA/products`
-- `pathSegments = ['siteA', 'products']`
-- `subdomain = 'siteA'`
-- `makeswiftPath = '/products'`
-- Fetches `/products` from Site A's Makeswift instance
-
----
-
-### 5. `app/api/makeswift/[...makeswift]/route.ts` - Makeswift API Handler
-
-This API route handler manages Makeswift's draft mode and preview functionality, allowing you to use the builder. These requests require the subdomain which is defined in the host setting.
-
-**What it does:**
-
-1. **Extracts the subdomain** from the request headers (e.g., `siteA` from `siteA.localhost:3000`, or `default` from `localhost:3000`)
-2. **Gets the tenant-specific API key** using `getApiKey(subdomain)`
-3. **Delegates to Makeswift's API handler** with the correct API key
-4. **Supports all HTTP methods** (GET, POST, OPTIONS) for Makeswift operations
-
----
+Enables Draft Mode and the Visual Builder. It resolves the tenant from the **host** via `getTenantFromHost`, so the builder — which always connects via a subdomain host URL — gets the correct site's API key.
 
 ## 🔄 Request Flow
 
-Here's how requests flow through the multi-tenant system:
-
 ```
-1. User visits: siteA.localhost:3000/products
-   │
-   ├─> Middleware extracts "siteA" from host header
-   │
-   ├─> Validates "siteA" is a valid tenant
-   │
-   ├─> Rewrites URL to: /siteA/products
-   │
-   └─> Routes to [[...path]]/page.tsx
+Public (path):     localhost:3000/siteA/products
+  └─> middleware: no subdomain, path segment "siteA" is valid → pass through → /siteA/products
 
-2. Page Component receives: params.path = ['siteA', 'products']
-   │
-   ├─> Extracts tenantId = 'siteA'
-   │
-   ├─> Calls getApiKey('siteA') → Gets Site A's API key
-   │
-   ├─> Creates Makeswift client with Site A's API key
-   │
-   ├─> Fetches page snapshot for '/products' from Site A
-   │
-   └─> Renders the page with tenant-specific content
+Public (subdomain) / Builder: siteA.localhost:3000/products
+  └─> middleware: subdomain "siteA" valid → rewrite → /siteA/products
+
+Both → [[...path]]/page.tsx with params.path = ['siteA', 'products']
+  └─> getApiKey('siteA') → Site A's API key → fetch '/products' from Site A
 ```
-
----
 
 ## 🚀 Adding a New Tenant
 
-To add a new tenant site:
-
-1. **Add environment variables** in `.env.local` (or your hosting platform):
+1. **Add environment variables** in `.env.local`:
 
    ```bash
    SITE_C_SUBDOMAIN=siteC
    SITE_C_MAKESWIFT_SITE_API_KEY=your-new-api-key
    ```
 
-2. **Update `env.ts`** to include the new variables:
+2. **Update `env.ts`** — add `SITE_C_SUBDOMAIN` and `SITE_C_MAKESWIFT_SITE_API_KEY` to both `server` and `runtimeEnv`.
 
-   ```typescript
-   server: {
-     // ... existing entries
-     SITE_C_SUBDOMAIN: z.string().min(1),
-     SITE_C_MAKESWIFT_SITE_API_KEY: z.string().min(1),
-   },
-   runtimeEnv: {
-     // ... existing entries
-     SITE_C_SUBDOMAIN: process.env.SITE_C_SUBDOMAIN,
-     SITE_C_MAKESWIFT_SITE_API_KEY: process.env.SITE_C_MAKESWIFT_SITE_API_KEY,
-   }
-   ```
-
-3. **Update `lib/makeswift/tenants.ts`** to add the mapping:
-   ```typescript
-   const SUBDOMAIN_TO_API_KEY = {
-     // ... existing entries
-     [env.SITE_C_SUBDOMAIN]: env.SITE_C_MAKESWIFT_SITE_API_KEY,
-   }
-   ```
-
----
+3. **Update `lib/makeswift/tenants.ts`** — add `[env.SITE_C_SUBDOMAIN]: env.SITE_C_MAKESWIFT_SITE_API_KEY` to the mapping.
 
 ## 🛠️ Development Setup
 
@@ -200,48 +98,28 @@ To add a new tenant site:
    pnpm install
    ```
 
-2. **Create `.env` file** with your tenant configuration:
+2. **Create `.env.local`** with your tenant configuration (see `.env.example`).
 
-   ```bash
-   ROOT_DOMAIN=localhost
-   DEFAULT_MAKESWIFT_SITE_API_KEY=your-default-site-key
-   SITE_A_SUBDOMAIN=siteA
-   SITE_A_MAKESWIFT_SITE_API_KEY=your-site-a-key
-   SITE_B_SUBDOMAIN=siteB
-   SITE_B_MAKESWIFT_SITE_API_KEY=your-site-b-key
-   ```
+3. **Configure each Makeswift site's host URL** to its subdomain (the builder cannot use a path):
 
-3. **Run the development server:**
+   | Site | Host URL |
+   | --- | --- |
+   | Default | `http://localhost:3000` |
+   | Site A | `http://siteA.localhost:3000` |
+   | Site B | `http://siteB.localhost:3000` |
+
+4. **Run the development server:**
 
    ```bash
    pnpm dev
    ```
 
-4. **Test different tenants** by visiting each subdomain:
+5. **Test each tenant** — both routing styles work for public viewing:
 
-   - Default tenant: `http://localhost:3000`
-   - Site A: `http://siteA.localhost:3000`
-   - Site B: `http://siteB.localhost:3000`
+   - Default: `http://localhost:3000`
+   - Site A (path): `http://localhost:3000/siteA`
+   - Site A (subdomain): `http://siteA.localhost:3000`
+   - Site B (path): `http://localhost:3000/siteB`
+   - Site B (subdomain): `http://siteB.localhost:3000`
 
----
-
-## Modify your `/etc/hosts` Configuration (Optional)
-
-If you want to use custom local domains like `siteA.local`, you'll need to configure `/etc/hosts`:
-
-1. **Edit `/etc/hosts` with sudo** (e.g., using `vim` or your preferred editor)
-
-   ```bash
-   sudo vim /etc/hosts
-   ```
-
-2. **Add entries for each subdomain:**
-
-   ```
-   127.0.0.1    siteA.local
-   127.0.0.1    siteB.local
-   ```
-
-3. **Visit your custom domains:**
-   - `http://siteA.local:3000`
-   - `http://siteB.local:3000`
+   `*.localhost` resolves to `127.0.0.1` automatically in most browsers, so no `/etc/hosts` changes are needed for local development.

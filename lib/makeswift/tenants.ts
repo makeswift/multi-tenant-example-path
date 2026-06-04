@@ -9,19 +9,19 @@ const SUBDOMAIN_TO_API_KEY = {
 }
 
 export function getApiKey(subdomain: string) {
-  const apiKey = SUBDOMAIN_TO_API_KEY[subdomain]
-
-  if (!apiKey) {
+  if (!isValidTenantId(subdomain)) {
     throw new Error(
       `Invalid subdomain: ${subdomain}. Only ${Object.keys(SUBDOMAIN_TO_API_KEY).join(', ')} are supported.`
     )
   }
 
-  return apiKey
+  return SUBDOMAIN_TO_API_KEY[subdomain]
 }
 
 export function isValidTenantId(subdomain: string) {
-  return subdomain in SUBDOMAIN_TO_API_KEY
+  // Use hasOwnProperty so inherited keys ("__proto__", "constructor", etc.) are
+  // not mistaken for valid tenants.
+  return Object.prototype.hasOwnProperty.call(SUBDOMAIN_TO_API_KEY, subdomain)
 }
 
 /**
